@@ -12,9 +12,12 @@ html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans Thai",sans-serif;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 header{padding:12px 16px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;justify-content:space-between;align-items:center;gap:10px}
 header small{color:var(--muted)}
-#nickBtn{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:16px;padding:5px 12px;font:inherit;font-size:13px;cursor:pointer}
-#nickRow{display:none;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface)}
-#nickRow.open{display:flex}
+#nickBtn,#clearBtn{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:16px;padding:5px 12px;font:inherit;font-size:13px;cursor:pointer}
+#nickRow,#clearRow{display:none;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--surface)}
+#nickRow.open,#clearRow.open{display:flex}
+.del{background:none;border:0;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:0 6px}
+.del:hover{color:var(--text)}
+.hb{display:flex;gap:6px}
 #list{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
 .msg{max-width:78%;display:flex;flex-direction:column;gap:2px}
 .msg.me{align-self:flex-end;align-items:flex-end}
@@ -47,8 +50,9 @@ button:disabled{opacity:.5;cursor:default}
   <div id="gateErr"></div>
   <button id="gateBtn" class="primary">เข้าห้อง</button>
 </div></div>
-<header><span><b>ห้องแชท</b> <small id="status">กำลังเชื่อมต่อ…</small></span><button id="nickBtn">ตั้งชื่อเล่น</button></header>
+<header><span><b>ห้องแชท</b> <small id="status">กำลังเชื่อมต่อ…</small></span><span class="hb"><button id="clearBtn" style="display:none">ล้างแชท</button><button id="nickBtn">ตั้งชื่อเล่น</button></span></header>
 <div id="nickRow"><input id="nickInput" placeholder="ชื่อเล่นของคุณ" maxlength="20" autocomplete="off"><button id="nickSave" class="primary">บันทึก</button></div>
+<div id="clearRow"><input id="clearPw" type="password" placeholder="รหัสผู้ดูแล" autocomplete="off"><button id="clearGo" class="primary">ล้างทั้งหมด</button></div>
 <div id="list"><div class="empty">กำลังโหลดข้อความ…</div></div>
 <div id="typing"></div>
 <div id="bar">
@@ -72,7 +76,8 @@ button:disabled{opacity:.5;cursor:default}
   function nameOf(id){return users[id]||'ผู้ใช้ '+id.slice(-4)}
   function post(path,body){
     body.id=myId;
-    return fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Token':token||''},body:JSON.stringify(body)})
+      .then(function(r){if(r.status===401)gate();return r});
   }
 
   function render(){
@@ -84,6 +89,7 @@ button:disabled{opacity:.5;cursor:default}
       var w=document.createElement('div');w.className='msg'+(mine?' me':'');
       if(!mine){var n=document.createElement('div');n.className='name';n.textContent=nameOf(m.uid);w.appendChild(n)}
       var b=document.createElement('div');b.className='bubble';b.textContent=m.text;w.appendChild(b);
+      if(mine){var d=document.createElement('button');d.className='del';d.textContent='ลบ';d.addEventListener('click',function(){if(confirm('ลบข้อความนี้?'))post('delete',{ts:m.ts})});w.appendChild(d)}
       list.appendChild(w);
     });
     if(nearBottom||!list.dataset.first){list.scrollTop=list.scrollHeight;list.dataset.first='1'}
@@ -104,7 +110,7 @@ button:disabled{opacity:.5;cursor:default}
   var es=null;
   function startStream(){
     if(es)es.close();
-    es=new EventSource('/events');
+    es=new EventSource('/events'+(token?'?t='+token:''));
     es.onopen=function(){status.textContent='ออนไลน์'};
     es.onerror=function(){status.textContent='กำลังเชื่อมต่อใหม่…';if(es.readyState===2)gate()};
     bindEvents(es);
@@ -114,6 +120,8 @@ button:disabled{opacity:.5;cursor:default}
   es.addEventListener('message',function(e){messages.push(JSON.parse(e.data));if(messages.length>500)messages.shift();render()});
   es.addEventListener('users',function(e){users=JSON.parse(e.data);render();renderTyping();updateNickBtn()});
   es.addEventListener('typing',function(e){typingIds=JSON.parse(e.data);renderTyping()});
+  es.addEventListener('delete',function(e){var d=JSON.parse(e.data);messages=messages.filter(function(m){return !(m.uid===d.uid&&m.ts===d.ts)});render()});
+  es.addEventListener('clear',function(){messages=[];render()});
   }
 
   // typing signal
@@ -149,13 +157,14 @@ button:disabled{opacity:.5;cursor:default}
   nickSave.addEventListener('click',saveNick);
   nickInput.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing){e.preventDefault();saveNick()}});
 
-  // password gate
+  // password gate: asked on every page load; the session token lives only in memory
+  var token='',needsPassword=false,canClear=false;
   var gateEl=$('gate'),gatePw=$('gatePw'),gateBtn=$('gateBtn'),gateErr=$('gateErr');
   function gate(){
-    fetch('/api/me').then(function(r){
-      if(r.ok){gateEl.classList.remove('open');startStream()}
-      else{gateEl.classList.add('open');gatePw.focus()}
-    }).catch(function(){status.textContent='เชื่อมต่อไม่ได้'});
+    token='';
+    if(es){es.close();es=null}
+    if(!needsPassword){startStream();return}
+    gateEl.classList.add('open');gatePw.value='';gatePw.focus();
   }
   function login(){
     var p=gatePw.value;if(!p)return;
@@ -163,14 +172,32 @@ button:disabled{opacity:.5;cursor:default}
     fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})})
       .then(function(r){
         gateBtn.disabled=false;
-        if(r.ok){gatePw.value='';gate()}
-        else if(r.status===429){gateErr.textContent='ลองผิดหลายครั้งเกินไป รอสักครู่แล้วลองใหม่'}
-        else{gateErr.textContent='รหัสไม่ถูกต้อง'}
+        if(r.ok){return r.json().then(function(d){token=d.token;gatePw.value='';gateEl.classList.remove('open');startStream()})}
+        gateErr.textContent=r.status===429?'ลองผิดหลายครั้งเกินไป รอสักครู่แล้วลองใหม่':'รหัสไม่ถูกต้อง';
       }).catch(function(){gateBtn.disabled=false;gateErr.textContent='เชื่อมต่อไม่ได้'});
   }
   gateBtn.addEventListener('click',login);
   gatePw.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing){e.preventDefault();login()}});
-  gate();
+
+  // clear whole chat (admin password)
+  var clearBtn=$('clearBtn'),clearRow=$('clearRow'),clearPw=$('clearPw'),clearGo=$('clearGo');
+  clearBtn.addEventListener('click',function(){clearRow.classList.toggle('open');if(clearRow.classList.contains('open'))clearPw.focus()});
+  function doClear(){
+    var k=clearPw.value;if(!k)return;
+    if(!confirm('ล้างแชททั้งหมด? กู้คืนไม่ได้'))return;
+    post('clear',{adminKey:k}).then(function(r){
+      if(r.ok){clearPw.value='';clearRow.classList.remove('open')}
+      else if(r.status===403){status.textContent='รหัสผู้ดูแลไม่ถูกต้อง';setTimeout(function(){status.textContent='ออนไลน์'},2500)}
+    });
+  }
+  clearGo.addEventListener('click',doClear);
+  clearPw.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing){e.preventDefault();doClear()}});
+
+  fetch('/api/config').then(function(r){return r.json()}).then(function(c){
+    needsPassword=!!c.needsPassword;canClear=!!c.canClear;
+    clearBtn.style.display=canClear?'':'none';
+    gate();
+  }).catch(function(){status.textContent='เชื่อมต่อไม่ได้'});
 })();
 </script>
 </body>
