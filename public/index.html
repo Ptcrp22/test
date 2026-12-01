@@ -32,9 +32,21 @@ input{flex:1;padding:11px 14px;border-radius:22px;border:1px solid var(--border)
 input:focus,button:focus-visible{outline:2px solid var(--mine);outline-offset:1px}
 button.primary{border:0;border-radius:22px;padding:0 20px;background:var(--mine);color:var(--mine-text);font:inherit;font-weight:600;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
+#gate{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+#gate.open{display:flex}
+#gateBox{width:100%;max-width:320px;display:flex;flex-direction:column;gap:12px}
+#gateBox h1{font-size:20px;margin:0}
+#gateErr{color:#c0392b;font-size:13px;min-height:18px}
+#gateBtn{padding:11px 0}
 </style>
 </head>
 <body>
+<div id="gate"><div id="gateBox">
+  <h1>ใส่รหัสลับเพื่อเข้าห้องแชท</h1>
+  <input id="gatePw" type="password" placeholder="รหัสลับ" autocomplete="current-password">
+  <div id="gateErr"></div>
+  <button id="gateBtn" class="primary">เข้าห้อง</button>
+</div></div>
 <header><span><b>ห้องแชท</b> <small id="status">กำลังเชื่อมต่อ…</small></span><button id="nickBtn">ตั้งชื่อเล่น</button></header>
 <div id="nickRow"><input id="nickInput" placeholder="ชื่อเล่นของคุณ" maxlength="20" autocomplete="off"><button id="nickSave" class="primary">บันทึก</button></div>
 <div id="list"><div class="empty">กำลังโหลดข้อความ…</div></div>
@@ -89,13 +101,20 @@ button:disabled{opacity:.5;cursor:default}
   function updateNickBtn(){nickBtn.textContent=users[myId]?'ชื่อเล่น: '+users[myId]:'ตั้งชื่อเล่น'}
 
   // realtime stream (auto-reconnects)
-  var es=new EventSource('/events');
-  es.onopen=function(){status.textContent='ออนไลน์'};
-  es.onerror=function(){status.textContent='กำลังเชื่อมต่อใหม่…'};
+  var es=null;
+  function startStream(){
+    if(es)es.close();
+    es=new EventSource('/events');
+    es.onopen=function(){status.textContent='ออนไลน์'};
+    es.onerror=function(){status.textContent='กำลังเชื่อมต่อใหม่…';if(es.readyState===2)gate()};
+    bindEvents(es);
+  }
+  function bindEvents(es){
   es.addEventListener('init',function(e){var d=JSON.parse(e.data);messages=d.messages;users=d.users;typingIds=d.typing;render();renderTyping();updateNickBtn()});
   es.addEventListener('message',function(e){messages.push(JSON.parse(e.data));if(messages.length>500)messages.shift();render()});
   es.addEventListener('users',function(e){users=JSON.parse(e.data);render();renderTyping();updateNickBtn()});
   es.addEventListener('typing',function(e){typingIds=JSON.parse(e.data);renderTyping()});
+  }
 
   // typing signal
   var isTyping=false,timer=null;
@@ -129,6 +148,29 @@ button:disabled{opacity:.5;cursor:default}
   }
   nickSave.addEventListener('click',saveNick);
   nickInput.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing){e.preventDefault();saveNick()}});
+
+  // password gate
+  var gateEl=$('gate'),gatePw=$('gatePw'),gateBtn=$('gateBtn'),gateErr=$('gateErr');
+  function gate(){
+    fetch('/api/me').then(function(r){
+      if(r.ok){gateEl.classList.remove('open');startStream()}
+      else{gateEl.classList.add('open');gatePw.focus()}
+    }).catch(function(){status.textContent='เชื่อมต่อไม่ได้'});
+  }
+  function login(){
+    var p=gatePw.value;if(!p)return;
+    gateBtn.disabled=true;gateErr.textContent='';
+    fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})})
+      .then(function(r){
+        gateBtn.disabled=false;
+        if(r.ok){gatePw.value='';gate()}
+        else if(r.status===429){gateErr.textContent='ลองผิดหลายครั้งเกินไป รอสักครู่แล้วลองใหม่'}
+        else{gateErr.textContent='รหัสไม่ถูกต้อง'}
+      }).catch(function(){gateBtn.disabled=false;gateErr.textContent='เชื่อมต่อไม่ได้'});
+  }
+  gateBtn.addEventListener('click',login);
+  gatePw.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing){e.preventDefault();login()}});
+  gate();
 })();
 </script>
 </body>

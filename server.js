@@ -3,11 +3,32 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = path.join(process.env.DATA_DIR || __dirname, 'data.json');
 const MAX_MESSAGES = 500;
 const TYPING_TTL = 4000;
+
+// Room password: set ROOM_PASSWORD in the host's environment (never put it in the code).
+const PASSWORD = process.env.ROOM_PASSWORD || '';
+if (!PASSWORD) console.warn('WARNING: ROOM_PASSWORD is not set, the room is open to anyone with the link.');
+const TOKEN = PASSWORD ? crypto.createHmac('sha256', PASSWORD).update('chat-access-v1').digest('hex') : '';
+const sha = (x) => crypto.createHash('sha256').update(String(x)).digest();
+const safeEq = (a, b) => {
+  const A = Buffer.from(a), B = Buffer.from(b);
+  return A.length === B.length && crypto.timingSafeEqual(A, B);
+};
+function cookieToken(req) {
+  const m = /(?:^|;\s*)chat_token=([a-f0-9]+)/.exec(req.headers.cookie || '');
+  return m ? m[1] : '';
+}
+const authed = (req) => !PASSWORD || safeEq(cookieToken(req), TOKEN);
+
+// Limit wrong guesses: 10 per 10 minutes per IP.
+const attempts = new Map();
+const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const recent = (k) => (attempts.get(k) || []).filter((t) => Date.now() - t < 600000);
 
 let messages = [];
 let users = {}; // id -> nickname
@@ -63,6 +84,28 @@ const server = http.createServer((req, res) => {
     return fs.createReadStream(path.join(__dirname, 'public', 'index.html')).pipe(res);
   }
 
+  if (req.method === 'GET' && url === '/api/me') {
+    res.writeHead(authed(req) ? 200 : 401); return res.end();
+  }
+
+  if (req.method === 'POST' && url === '/api/login') {
+    const k = ipOf(req);
+    if (recent(k).length >= 10) { res.writeHead(429); return res.end(); }
+    return readJson(req, (err, b) => {
+      if (!err && PASSWORD && crypto.timingSafeEqual(sha(b.password), sha(PASSWORD))) {
+        const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+        res.writeHead(204, { 'Set-Cookie': 'chat_token=' + TOKEN + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' + secure });
+        return res.end();
+      }
+      attempts.set(k, recent(k).concat(Date.now()));
+      res.writeHead(401); res.end();
+    });
+  }
+
+  if ((url === '/events' || url.startsWith('/api/')) && !authed(req)) {
+    res.writeHead(401); return res.end();
+  }
+
   if (req.method === 'GET' && url === '/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -110,6 +153,7 @@ const server = http.createServer((req, res) => {
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
   broadcast('typing', typingList());
+  for (const k of attempts.keys()) { const r = recent(k); if (r.length) attempts.set(k, r); else attempts.delete(k); }
 }, 15000);
 
 server.listen(PORT, () => console.log('Chat running on http://localhost:' + PORT));

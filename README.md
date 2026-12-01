@@ -14,3 +14,8 @@ The host provides `PORT` automatically. Set `DATA_DIR` to a persistent disk path
 ## Notes
 - Identity is a random ID stored in each browser (no login). Anyone with the URL can chat and change their own nickname.
 - Keeps the last 500 messages.
+
+## Room password
+Set the environment variable `ROOM_PASSWORD` (on Render: service > Environment > Add Environment Variable).
+Do not write the password in the code or in GitHub. If it is not set, the room is open to anyone with the link.
+Locally: `ROOM_PASSWORD=secret node server.js`
