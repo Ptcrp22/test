@@ -1,0 +1,16 @@
+# Simple Chat
+
+Realtime chat room with nicknames and a typing indicator. No dependencies (Node 18+).
+
+## Run locally
+    node server.js
+Open http://localhost:3000. Others on the same Wi-Fi can use http://<your-LAN-IP>:3000.
+
+## Put it online
+Deploy this folder to any Node host (Render, Railway, Fly.io, a VPS). Start command: `node server.js`.
+The host provides `PORT` automatically. Set `DATA_DIR` to a persistent disk path to keep history across restarts
+(on free tiers without a disk, history resets on each restart).
+
+## Notes
+- Identity is a random ID stored in each browser (no login). Anyone with the URL can chat and change their own nickname.
+- Keeps the last 500 messages.
